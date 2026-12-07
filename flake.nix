@@ -180,11 +180,11 @@
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     logos-view-module-v2 = {
-      url = "github:logos-co/logos-view-module";
+      url = "github:logos-co/logos-view-module/logos-core-nim";
       flake = false;
     };
     logos-view-module-runtime-v2 = {
-      url = "github:logos-co/logos-view-module-runtime";
+      url = "github:logos-co/logos-view-module-runtime/logos-core-nim";
       flake = false;
     };
   };
