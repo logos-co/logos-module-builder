@@ -170,9 +170,26 @@
     logos-rust-sdk.inputs.logos-module-builder.follows = "logos-cpp-sdk";
     logos-rust-sdk.inputs.logos-logoscore-cli.follows = "logos-cpp-sdk";
     nixpkgs.follows = "logos-nix/nixpkgs";
+
+    # ── logos-core-nim v2 toolchain inputs (for mkLogosUiLgxPackage) ────────
+    logos-sdk-cpp.url = "github:logos-co/logos-sdk-cpp/25e33c3eb0cb4cb97b3d798373dee7a791fa68ff";
+    logos-sdk-common.follows = "logos-sdk-cpp/logos-sdk-common";
+    lcn-nixpkgs.follows = "logos-sdk-cpp/nixpkgs";
+    logos-core-nim = {
+      url = "github:logos-co/logos-core-nim/d8f754ccd553f42e6cd0d87668da932daf3e7cbb";
+      inputs.logos-sdk-common.follows = "logos-sdk-common";
+    };
+    logos-view-module-v2 = {
+      url = "github:logos-co/logos-view-module";
+      flake = false;
+    };
+    logos-view-module-runtime-v2 = {
+      url = "github:logos-co/logos-view-module-runtime";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs, logos-nix, logos-cpp-sdk, logos-protocol, logos-qt-sdk, logos-module, logos-plugin-qt, logos-plugin-core, logos-view-module, logos-view-module-runtime, nix-bundle-logos-module-install, nix-bundle-lgx, logos-test-framework, logos-rust-sdk, rust-overlay ? null, ... }:
+  outputs = { self, nixpkgs, logos-nix, logos-cpp-sdk, logos-protocol, logos-qt-sdk, logos-module, logos-plugin-qt, logos-plugin-core, logos-view-module, logos-view-module-runtime, nix-bundle-logos-module-install, nix-bundle-lgx, logos-test-framework, logos-rust-sdk, rust-overlay ? null, logos-sdk-cpp, logos-sdk-common, lcn-nixpkgs, logos-core-nim, logos-view-module-v2, logos-view-module-runtime-v2, ... }:
     let
       systems = [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
 
@@ -198,10 +215,69 @@
         coreBackend = logos-plugin-core.rawLib or logos-plugin-core.lib;
         builderRoot = ./.;
       };
+      # v2 logos-core-nim UI app .lgx builder (`lib.mkLogosUiLgxPackage`)
+      lcnSystems = [ "aarch64-darwin" "x86_64-linux" "aarch64-linux" ];
+      mkLcnTools = system:
+        let
+          lcnPkgs = lcn-nixpkgs.legacyPackages.${system};
+          isDarwin = lcnPkgs.stdenv.hostPlatform.isDarwin;
+          lcnStdenv = if isDarwin then lcnPkgs.llvmPackages_21.stdenv else lcnPkgs.gcc15Stdenv;
+          logosSdkCpp = logos-sdk-cpp.packages.${system}.logos-sdk-cpp;
+          lcnCommon = logos-sdk-common.packages.${system}.lcn-common;
+          lcnConform = logos-sdk-common.packages.${system}.lcn-conform;
+          lcnPkg = logos-core-nim.packages.${system}.lcn-pkg;
+          mkLogosCppModule = logos-sdk-cpp.lib.${system}.mkLogosCppModule;
+
+          logosViewModule = lcnStdenv.mkDerivation {
+            pname = "logos-view-module-v2";
+            version = "2.0.0";
+            src = logos-view-module-v2;
+            nativeBuildInputs = [ lcnPkgs.cmake logosSdkCpp ];
+            cmakeFlags = [
+              "-DCMAKE_PREFIX_PATH=${logosSdkCpp}"
+              "-DLOGOS_VIEW_MODULE_BUILD_TESTS=OFF"
+            ];
+          };
+
+          # Standalone zero-Qt `logos-qt-gen` CLI built directly from qt-sdk + tools/logos-qt-gen.
+          logosQtGen = lcnStdenv.mkDerivation {
+            pname = "logos-qt-gen";
+            version = "2.0.0";
+            src = logos-view-module-runtime-v2;
+            nativeBuildInputs = [ logosSdkCpp ];
+            dontConfigure = true;
+            buildPhase = ''
+              $CXX -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+                -Iqt-sdk/include -I${logosSdkCpp}/include \
+                -o logos-qt-gen tools/logos-qt-gen/main.cpp
+            '';
+            installPhase = ''
+              install -Dm755 logos-qt-gen $out/bin/logos-qt-gen
+            '';
+          };
+
+          mkLogosUiLgxPackage = import ./nix/mkLogosUiLgxPackage.nix {
+            pkgs = lcnPkgs;
+            inherit logosSdkCpp mkLogosCppModule lcnCommon lcnConform lcnPkg logosQtGen logosViewModule;
+          };
+        in
+        {
+          inherit lcnPkgs logosSdkCpp lcnCommon lcnConform lcnPkg logosViewModule logosQtGen mkLogosUiLgxPackage;
+        };
+
+      lcnToolsBySystem = nixpkgs.lib.genAttrs lcnSystems mkLcnTools;
+
+      # Export the library functions for use by modules
+      libWithV2 = lib // {
+        mkLogosUiLgxPackage =
+          { system, ... }@args:
+          lcnToolsBySystem.${system}.mkLogosUiLgxPackage (builtins.removeAttrs args [ "system" ]);
+        mkLogosUiLgxPackageFor = system: lcnToolsBySystem.${system}.mkLogosUiLgxPackage;
+      };
     in
     {
       # Export the library functions for use by modules
-      lib = lib;
+      lib = libWithV2;
 
       # The logos-rust-sdk source tree at the rev this builder pins — exposed so a
       # codegen.rust module can stage it as `../logos-rust-sdk-src` to generate its
@@ -365,7 +441,62 @@
                 + "that owns the ABI precisely so no consumer has to keep its "
                 + "own copy."));
         };
-      });
+      } // nixpkgs.lib.optionalAttrs (builtins.elem system lcnSystems) (
+        let
+          t = lcnToolsBySystem.${system};
+          sampleUiLgx = t.mkLogosUiLgxPackage {
+            packageName = "sample-ui-app";
+            version = "0.1.0";
+            src = ./tests/ui-lgx-v2-sample;
+            moduleName = "sample_ui_backend";
+            contractFile = ./tests/ui-lgx-v2-sample/contracts/sample_ui_backend.cddl;
+            supportFiles = [
+              "${t.logosViewModule}/share/logos-view-module/contracts/lcn_ui_model.cddl"
+            ];
+            qmlDir = ./tests/ui-lgx-v2-sample/qml;
+            iconsDir = ./tests/ui-lgx-v2-sample/icons;
+            appMeta = {
+              display_name = "Sample UI App";
+              description = "Phase 1 mkLogosUiLgxPackage verification sample";
+              category = "developer";
+              main_qml = "Main.qml";
+              icon = "app-icon.svg";
+              intent_actions = [ "sample.open" ];
+            };
+            devSign = true;
+            runConform = true;
+          };
+        in
+        {
+          ui-lgx-v2-sample = t.lcnPkgs.runCommand "ui-lgx-v2-sample-check" { } ''
+            set -euo pipefail
+            mkdir -p $out
+            test -s "${sampleUiLgx}/sample-ui-app-0.1.0.lgx"
+            test -s "${sampleUiLgx}/verify-report.txt"
+            test -s "${sampleUiLgx}/conform-report.txt"
+            test -s "${sampleUiLgx}/qmltypes/sample_ui_backend.qmltypes"
+            test -s "${sampleUiLgx}/qmltypes/qmldir"
+            grep -q 'package: sample-ui-app 0.1.0' "${sampleUiLgx}/verify-report.txt"
+            grep -q 'module: sample_ui_backend' "${sampleUiLgx}/verify-report.txt"
+            grep -q 'name: "SampleUiBackendReplica"' "${sampleUiLgx}/qmltypes/sample_ui_backend.qmltypes"
+            grep -q 'name: "statusLabel"' "${sampleUiLgx}/qmltypes/sample_ui_backend.qmltypes"
+            grep -q 'name: "SampleUiBackendEntriesListModel"' "${sampleUiLgx}/qmltypes/sample_ui_backend.qmltypes"
+            # Verify staged variant contains all 4 BC-C4 artifact categories
+            vdir="$(find "${sampleUiLgx}/staged/variants" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            test -f "$vdir/contracts/sample_ui_backend.cddl"
+            test -f "$vdir/data/sample_ui_backend.lcnbd"
+            test -f "$vdir/data/basecamp-app.cbor"
+            test -f "$vdir/resources/Main.qml"
+            test -f "$vdir/resources/app-icon.svg"
+            {
+              cat "${sampleUiLgx}/verify-report.txt"
+              echo "---"
+              cat "${sampleUiLgx}/conform-report.txt"
+              echo "PASSED ui-lgx-v2-sample"
+            } | tee "$out/report.txt"
+          '';
+        }
+      ));
 
       # Development shell for working on the builder itself
       devShells = forAllSystems ({ pkgs, system, ... }:
