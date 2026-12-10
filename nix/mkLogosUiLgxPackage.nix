@@ -340,6 +340,9 @@ in
 uiLgxPkg.overrideAttrs (old: {
   passthru = (old.passthru or { }) // {
     inherit generated backendModule qmlTypes basecampAppCbor;
+    # The lcn-conform run this package's report comes from: with a configuration, the one that inits
+    # the backend with `conformConfiguration`.
+    conformCheck = if configured then configuredConform else backendModule.conformCheck;
   } // lib.optionalAttrs configured {
     inherit configTool configDeclaration configuredConform;
   };
