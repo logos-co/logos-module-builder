@@ -498,8 +498,10 @@
             mkdir -p $out
             decl="${sampleCfgUiLgx}/share/logos-core/configuration-declaration.cbor"
             test -s "$decl"
-            python3 ${./tests/ui-lgx-config-check.py} "$decl" \
+            python3 ${./tests/ui-lgx-cbor-check.py} declaration "$decl" \
               "${configSample}/contracts/sample_cfg_config.cddl" sample_cfg.config | tee $out/report.txt
+            python3 ${./tests/ui-lgx-cbor-check.py} app-meta "${sampleCfgUiLgx.basecampAppCbor}/basecamp-app.cbor" \
+              sample_cfg_ui_backend sample-cfg-ui-app | tee -a $out/report.txt
             test "$(cat ${sampleCfgUiLgx.generated}/configuration.root)" = sample_cfg.config
             vdir="$(find "${sampleCfgUiLgx}/staged/variants" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
             cmp "$vdir/config/schema.cddl" "${configSample}/contracts/sample_cfg_config.cddl"
@@ -545,9 +547,58 @@
             echo "PASSED ui-lgx-v2-config-mismatch" | tee -a $out/report.txt
           '';
 
-          ui-lgx-v2-sample = t.lcnPkgs.runCommand "ui-lgx-v2-sample-check" { } ''
+          # [Basecamp per-app plan §2.2] A package names no backend but its own module, and no app but itself:
+          # either, set otherwise in appMeta, stops the evaluation.
+          ui-lgx-app-meta-pairing =
+            let
+              refused = appMeta: !(builtins.tryEval (t.mkLogosUiLgxPackage {
+                packageName = "pairing-probe";
+                src = ./tests/ui-lgx-v2-sample;
+                moduleName = "sample_ui_backend";
+                contractFile = ./tests/ui-lgx-v2-sample/contracts/sample_ui_backend.cddl;
+                qmlDir = ./tests/ui-lgx-v2-sample/qml;
+                inherit appMeta;
+              }).drvPath).success;
+            in
+            assert refused { backend_module = "another_module"; };
+            assert refused { app_id = "another-app"; };
+            assert !(refused { backend_module = "sample_ui_backend"; app_id = "pairing-probe"; });
+            t.lcnPkgs.runCommand "ui-lgx-app-meta-pairing-check" { } ''
+              mkdir -p $out
+              echo "PASSED ui-lgx-app-meta-pairing: another backend_module or app_id is refused" | tee $out/report.txt
+            '';
+
+          # [Basecamp per-app plan §2.5] logosd's native-code rule at build time, on files made here.
+          ui-resource-native-refusal = t.lcnPkgs.runCommand "ui-resource-native-refusal-check" {
+            nativeBuildInputs = [ t.lcnPkgs.python3 ];
+          } ''
+            set +e -uo pipefail
+            mkdir -p $out
+            case_of() { rm -rf c; mkdir c; printf "$2" > "c/$1"; python3 ${./nix/ui_resource_check.py} c 2>>$out/report.txt; }
+            fail=0
+            for spec in 'libx.so|text' 'libx.so.1.2|text' 'x.dylib|text' 'x.dll|text' 'Plugin.bundle|text' \
+                        'LIBX.SO|text' 'elf.qml|\177ELF..' 'macho.png|\317\372\355\376' \
+                        'fat.js|\312\376\272\276' 'pe.svg|MZ..' 'mz.txt|MZ' \
+                        'qmldir|module Foo\nplugin foo\n' 'qmldir|  optional plugin foo\n'; do
+              case_of "''${spec%%|*}" "''${spec#*|}"
+              if [ $? -ne 1 ]; then echo "NOT REFUSED: ''${spec%%|*}" | tee -a $out/report.txt; fail=1; fi
+            done
+            for spec in 'Main.qml|import QtQuick\n' 'app.bundle.js|var a = 1\n' 'libx.so.js|text' 'x.so.1.|text' \
+                        'icon.png|\211PNG\r\n' 'qmldir|module Foo\nMain 1.0 Main.qml\n' 'plugin.qml|Item {}\n'; do
+              case_of "''${spec%%|*}" "''${spec#*|}"
+              if [ $? -ne 0 ]; then echo "WRONGLY REFUSED: ''${spec%%|*}" | tee -a $out/report.txt; fail=1; fi
+            done
+            [ $fail -eq 0 ] || exit 1
+            echo "PASSED ui-resource-native-refusal (13 refused, 7 accepted)" | tee -a $out/report.txt
+          '';
+
+          ui-lgx-v2-sample = t.lcnPkgs.runCommand "ui-lgx-v2-sample-check" {
+            nativeBuildInputs = [ t.lcnPkgs.python3 ];
+          } ''
             set -euo pipefail
             mkdir -p $out
+            python3 ${./tests/ui-lgx-cbor-check.py} app-meta "${sampleUiLgx.basecampAppCbor}/basecamp-app.cbor" \
+              sample_ui_backend sample-ui-app
             test -s "${sampleUiLgx}/sample-ui-app-0.1.0.lgx"
             test -s "${sampleUiLgx}/verify-report.txt"
             test -s "${sampleUiLgx}/conform-report.txt"

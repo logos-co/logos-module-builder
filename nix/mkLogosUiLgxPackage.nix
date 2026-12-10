@@ -5,7 +5,9 @@
 #   2. `logos-cpp-gen render`        -> `<moduleName>.hpp`, `<moduleName>_module.cpp`, `.map`, `.exp`
 #   3. `mkLogosCppModule`            -> Qt-free C++20 `lib<libName>.{so,dylib}` + `logos-module-check` (+ `lcn-conform`)
 #   4. `logos-qt-gen`                -> `<moduleName>.qmltypes` + `qmldir` (optional `qmllint`)
-#   5. Deterministic CBOR encoder    -> `basecamp-app.cbor` (`lcn.basecamp_app_meta.v1`)
+#   5. Deterministic CBOR encoder    -> `basecamp-app.cbor` (`lcn.basecamp_app_meta.v1`): its
+#        `backend_module` is this package's module and its `app_id` the package's name, always (the
+#        pairing rule logosd checks at install, Basecamp per-app plan §2.2)
 #   6. `lcn-pkg pack` (+ `verify`)   -> canonical LGX v1 archive (or `--stage-only` tree) with:
 #        - `kind: "module-binary"`   (`<libName>.{so,dylib}`)
 #        - `kind: "schema"`          (UTF-8 `.cddl` contracts, in `contract_documents`)
@@ -58,6 +60,10 @@
   configurationFile ? null,
   conformConfiguration ? null,
 }:
+assert pkgs.lib.assertMsg ((appMeta.backend_module or moduleName) == moduleName)
+  "mkLogosUiLgxPackage: appMeta.backend_module must be this package's module (${moduleName}): logosd pairs a view with the module the package creates, nothing else";
+assert pkgs.lib.assertMsg ((appMeta.app_id or packageName) == packageName)
+  "mkLogosUiLgxPackage: appMeta.app_id must be the package's name (${packageName}), byte for byte";
 assert pkgs.lib.assertMsg (conformConfiguration == null || configurationFile != null)
   "mkLogosUiLgxPackage: conformConfiguration is a value for the configurationFile's schema, and there is none";
 assert pkgs.lib.assertMsg (configurationFile == null || !runConform || conformConfiguration != null)
@@ -192,7 +198,12 @@ let
     backend_module = moduleName;
     intent_actions = [ ];
     min_basecamp_version = "2.0.0";
-  } // appMeta;
+  } // appMeta // {
+    # [Basecamp per-app plan §2.2, F2] The pairing: the backend is the module this package creates, and the
+    # app is the package, as the Package Manager records its name.
+    backend_module = moduleName;
+    app_id = packageName;
+  };
 
   appMetaJson = pkgs.writeText "${packageName}-app-meta.json" (builtins.toJSON mergedAppMeta);
 
@@ -278,6 +289,9 @@ PY
         res_flags+=("--resource:ui-icon-$san=$f")
       done < <(find "${iconsDir}" -type f | sort)
     ''}
+
+    # [Basecamp per-app plan §2.5] No native code in a UI resource: logosd's rule, at build time.
+    python3 ${./ui_resource_check.py} "${qmlDir}"${lib.optionalString (iconsDir != null) '' "${iconsDir}"''}
 
     # Copy primary contract to a clean filename (stripping any /nix/store/<hash>- prefix)
     mkdir -p work-contracts
