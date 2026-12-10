@@ -4,6 +4,10 @@ RFC 8610 makes the first rule a CDDL document's root. LOGOS-CDCDDLE (l.180-184) 
 and asks a consumer that needs a root to name it by its bound rule name: `mkLogosUiLgxPackage` names it in
 the declaration's `root`, computed here from the file and never typed by a caller.
 
+So moving another rule to the top of the file changes the root, and nothing else says so (Fable's fix-round
+review). The build's `lcn-conform` run catches it: the configuration value is decoded as the new root, and
+init fails unless the value fits that rule too.
+
 Usage: cddl_first_rule.py CONFIG.cddl  (prints the name)
 """
 import re

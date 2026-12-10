@@ -579,17 +579,24 @@
             for spec in 'libx.so|text' 'libx.so.1.2|text' 'x.dylib|text' 'x.dll|text' 'Plugin.bundle|text' \
                         'LIBX.SO|text' 'elf.qml|\177ELF..' 'macho.png|\317\372\355\376' \
                         'fat.js|\312\376\272\276' 'pe.svg|MZ..' 'mz.txt|MZ' \
-                        'qmldir|module Foo\nplugin foo\n' 'qmldir|  optional plugin foo\n'; do
+                        'qmldir|module Foo\nplugin foo\n' 'qmldir|  optional plugin foo\n' \
+                        'QMLDIR|plugin foo\n' 'Qmldir|plugin foo\n' 'QmlDir|optional plugin foo\n' \
+                        'qmldir.|plugin foo\n' 'qmldir |plugin foo\n' 'QMLDIR. |plugin foo\n'; do
               case_of "''${spec%%|*}" "''${spec#*|}"
               if [ $? -ne 1 ]; then echo "NOT REFUSED: ''${spec%%|*}" | tee -a $out/report.txt; fail=1; fi
             done
             for spec in 'Main.qml|import QtQuick\n' 'app.bundle.js|var a = 1\n' 'libx.so.js|text' 'x.so.1.|text' \
-                        'icon.png|\211PNG\r\n' 'qmldir|module Foo\nMain 1.0 Main.qml\n' 'plugin.qml|Item {}\n'; do
+                        'icon.png|\211PNG\r\n' 'qmldir|module Foo\nMain 1.0 Main.qml\n' 'plugin.qml|Item {}\n' \
+                        'qmldir.txt|plugin foo\n' 'myqmldir|plugin foo\n' 'qmldir2|plugin foo\n' 'qml_dir|plugin foo\n'; do
               case_of "''${spec%%|*}" "''${spec#*|}"
               if [ $? -ne 0 ]; then echo "WRONGLY REFUSED: ''${spec%%|*}" | tee -a $out/report.txt; fail=1; fi
             done
+            # A folder named qmldir is not a qmldir.
+            rm -rf c; mkdir -p c/qmldir; printf 'plugin foo\n' > c/qmldir/notes.txt
+            python3 ${./nix/ui_resource_check.py} c 2>>$out/report.txt
+            if [ $? -ne 0 ]; then echo "WRONGLY REFUSED: a folder named qmldir" | tee -a $out/report.txt; fail=1; fi
             [ $fail -eq 0 ] || exit 1
-            echo "PASSED ui-resource-native-refusal (13 refused, 7 accepted)" | tee -a $out/report.txt
+            echo "PASSED ui-resource-native-refusal (19 refused, 12 accepted)" | tee -a $out/report.txt
           '';
 
           ui-lgx-v2-sample = t.lcnPkgs.runCommand "ui-lgx-v2-sample-check" {

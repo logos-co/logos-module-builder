@@ -22,7 +22,10 @@
 #     `lcn-pkg pack --config-decl` records it in the package (`config/schema.cddl`, the module's
 #     `configuration`);
 #   - `lcn-conform` inits the backend with `conformConfiguration` (a Nix value, encoded as deterministic
-#     CBOR), and the build fails unless init passes.
+#     CBOR), and the build fails unless init passes. The value cannot hold a byte string (`det_cbor.py`
+#     writes text, numbers, booleans, lists and maps), so an optional member whose type is bytes is left
+#     out and is not decoded at conform; the backend's own tests decode it (Fable's fix-round review: the
+#     PM UI's and App Manager's `catalog` locator).
 # Without one, every output is what it was before these arguments existed.
 {
   pkgs,
