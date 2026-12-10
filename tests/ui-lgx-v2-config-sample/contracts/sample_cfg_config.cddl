@@ -1,0 +1,6 @@
+; The configuration of the configured sample (mkLogosUiLgxPackage's `configurationFile`): the label the view
+; state starts with, and an optional row count. The first rule is the configuration root.
+sample_cfg.config = {
+  status_label: tstr .size (1..64),
+  ? rows: uint32,
+}

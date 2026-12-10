@@ -12,6 +12,16 @@
 #        - `kind: "data"`            (binary `<moduleName>.lcnbd` & `basecamp-app.cbor`)
 #        - `kind: "resource"`        (QML views & icons)
 #      all strictly ordered per [BC-C4].
+#
+# With a `configurationFile` (a CDDL document; its first rule is the configuration root, computed from the
+# file, never typed by a caller), the backend declares a configuration (CONFIG §2):
+#   - `lcn-common describe --configuration` computes its roots, and the generated factory takes the value;
+#   - `share/logos-core/configuration-declaration.cbor` is the declaration a deployment writes, and
+#     `lcn-pkg pack --config-decl` records it in the package (`config/schema.cddl`, the module's
+#     `configuration`);
+#   - `lcn-conform` inits the backend with `conformConfiguration` (a Nix value, encoded as deterministic
+#     CBOR), and the build fails unless init passes.
+# Without one, every output is what it was before these arguments existed.
 {
   pkgs,
   logosSdkCpp,
@@ -45,22 +55,33 @@
   devSign ? false,
   runQmlLint ? false,
   runConform ? true,
+  configurationFile ? null,
+  conformConfiguration ? null,
 }:
+assert pkgs.lib.assertMsg (conformConfiguration == null || configurationFile != null)
+  "mkLogosUiLgxPackage: conformConfiguration is a value for the configurationFile's schema, and there is none";
+assert pkgs.lib.assertMsg (configurationFile == null || !runConform || conformConfiguration != null)
+  "mkLogosUiLgxPackage: a backend with a configurationFile needs conformConfiguration for its lcn-conform run";
 let
   inherit (pkgs) lib;
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
   dylib = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
+  configured = configurationFile != null;
 
   supportArgs = lib.concatMapStringsSep " " (f: "--supporting:${f}") supportFiles;
   implementsArgs = lib.concatMapStringsSep " " (f: "--interface:${f}") implementsFiles;
   extendsArgs = lib.concatMapStringsSep " " (f: "--extends:${f}") extendsFiles;
 
   # 1 & 2. Describe CDDL -> .lcnbd and render C++20 bindings + export lists.
+  configPrelude = lib.optionalString configured "\npython3 ${./cddl_first_rule.py} ${configurationFile} > $out/configuration.root";
+  configArgs = lib.optionalString configured
+    " --configuration:${configurationFile} --configuration-root:\"$(cat $out/configuration.root)\"";
+
   generated = pkgs.runCommand "${packageName}-generated" {
-    nativeBuildInputs = [ lcnCommon logosSdkCpp ];
+    nativeBuildInputs = [ lcnCommon logosSdkCpp ] ++ lib.optional configured pkgs.python3;
   } ''
-    mkdir -p $out
-    lcn-common describe ${supportArgs} ${implementsArgs} ${extendsArgs} --out:$out ${contractFile}
+    mkdir -p $out${configPrelude}
+    lcn-common describe ${supportArgs} ${implementsArgs} ${extendsArgs}${configArgs} --out:$out ${contractFile}
     logos-cpp-gen render "$out/${moduleName}.lcnbd" --out:$out
     test -s "$out/${moduleName}.lcnbd"
     test -s "$out/${moduleName}.hpp"
@@ -78,7 +99,9 @@ let
 
   backendModule = mkLogosCppModule {
     pname = "${packageName}-backend";
-    inherit version src moduleName libName placement sharedRuntime runConform;
+    inherit version src moduleName libName placement sharedRuntime;
+    # A configured backend's lcn-conform run needs a configuration: `configuredConform` below runs it.
+    runConform = runConform && !configured;
     exportsFile =
       if isDarwin
       then "${generated}/${moduleName}.exp"
@@ -90,6 +113,60 @@ let
       "-DLOGOS_GENERATED_DIR=${generated}"
     ] ++ cmakeFlags;
   };
+
+  # 3b. The configuration: the declaration (its roots from the generated header), and lcn-conform with a value.
+  cxxStdenv = if isDarwin then pkgs.llvmPackages_21.stdenv else pkgs.gcc15Stdenv;
+  configTool = cxxStdenv.mkDerivation {
+    name = "${packageName}-config-tool";
+    dontUnpack = true;
+    buildPhase = ''
+      $CXX -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+        -I${logosSdkCpp}/include -I${generated} \
+        ${lib.optionalString (logosViewModule != null) "-I${logosViewModule}/include"} \
+        -include ${moduleName}.hpp \
+        -DLOGOS_CONFIGURATION_ROOTS=::logos::sdk::gen::desc_${moduleName}::configuration_roots \
+        -o logos-ui-config-tool ${./config_declaration.cpp}
+    '';
+    installPhase = ''
+      install -Dm755 logos-ui-config-tool $out/bin/logos-ui-config-tool
+    '';
+  };
+
+  configDeclaration = pkgs.runCommand "${packageName}-configuration-declaration" { } ''
+    set -euo pipefail
+    mkdir -p $out/share/logos-core
+    ${configTool}/bin/logos-ui-config-tool declaration ${configurationFile} \
+      "$(cat ${generated}/configuration.root)" $out/share/logos-core/configuration-declaration.cbor
+    test -s $out/share/logos-core/configuration-declaration.cbor
+  '';
+
+  conformConfigurationJson = pkgs.writeText "${packageName}-conform-configuration.json"
+    (builtins.toJSON conformConfiguration);
+
+  # `init` with the value must pass, and no row may fail.
+  configuredConform = pkgs.runCommand "${packageName}-conform" {
+    nativeBuildInputs = [ pkgs.python3 ];
+  } ''
+    set -euo pipefail
+    python3 ${./det_cbor.py} ${conformConfigurationJson} value.cbor
+    cfg=$(${configTool}/bin/logos-ui-config-tool input value.cbor 1)
+    test -n "$cfg"
+    ${lcnConform}/bin/lcn-conform check "${backendModule}/lib/lib${libName}${dylib}" \
+      --module:${moduleName} \
+      --desc:${generated}/${moduleName}.lcnbd \
+      --config:$cfg | tee report.txt
+    ! grep -q '^\[FAIL\]' report.txt
+    grep -q '^\[PASS\] init' report.txt
+    mkdir -p $out
+    cp report.txt $out/
+  '';
+
+  conformReport =
+    if configured then "${configuredConform}/report.txt" else "${backendModule.conformCheck}/report.txt";
+  configCopy = lib.optionalString configured
+    "\nmkdir -p $out/share/logos-core\ncp ${configDeclaration}/share/logos-core/configuration-declaration.cbor $out/share/logos-core/";
+  packConfigArg = lib.optionalString configured
+    " --config-decl:${configDeclaration}/share/logos-core/configuration-declaration.cbor";
 
   # 4. Generate `.qmltypes` + `qmldir` from `.lcnbd` via `logos-qt-gen` (and optional `qmllint`).
   qmlTypes = pkgs.runCommand "${packageName}-qmltypes" {
@@ -181,9 +258,9 @@ PY
     mkdir -p $out/lib $out/qmltypes
     cp "${backendModule}/lib/lib${libName}${dylib}" "$out/lib/"
     cp "${qmlTypes}/${moduleName}.qmltypes" "$out/qmltypes/"
-    cp "${qmlTypes}/qmldir" "$out/qmltypes/"
+    cp "${qmlTypes}/qmldir" "$out/qmltypes/"${configCopy}
     ${lib.optionalString runConform ''
-      cp "${backendModule.conformCheck}/report.txt" "$out/conform-report.txt"
+      cp "${conformReport}" "$out/conform-report.txt"
     ''}
 
     # Collect QML and icon resource flags deterministically
@@ -219,7 +296,7 @@ PY
       ${packSupportSchemaArgs}
       --data:backend-lcnbd=${generated}/${moduleName}.lcnbd
       --data:basecamp-app-meta=${basecampAppCbor}/basecamp-app.cbor
-      ${packPermArg}
+      ${packPermArg}${packConfigArg}
       "''${res_flags[@]}"
     )
 
@@ -249,5 +326,7 @@ in
 uiLgxPkg.overrideAttrs (old: {
   passthru = (old.passthru or { }) // {
     inherit generated backendModule qmlTypes basecampAppCbor;
+  } // lib.optionalAttrs configured {
+    inherit configTool configDeclaration configuredConform;
   };
 })

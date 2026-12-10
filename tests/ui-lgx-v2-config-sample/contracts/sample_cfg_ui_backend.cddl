@@ -1,0 +1,40 @@
+_module = "sample_cfg_ui_backend"
+
+sample_ui.get_view_state_request = {}
+sample_ui.get_view_state_response = {
+  status_label: tstr .size (1..64),
+  active_items: uint32,
+}
+
+sample_ui.view_state_changed_event = {
+  ? status_label: tstr .size (1..64),
+  ? active_items: uint32,
+}
+
+sample_ui.entry_row = {
+  id: uint32,
+  title: tstr .size (1..128),
+}
+
+sample_ui.entries_snapshot_request = {
+  ? offset: uint32,
+  ? limit: uint32,
+}
+
+sample_ui.entries_snapshot_response = {
+  revision: uint64,
+  total: uint32,
+  rows: [* sample_ui.entry_row],
+}
+
+sample_ui.entries_delta_op =
+  { op: "reset", rows: [* sample_ui.entry_row], total: uint32 } /
+  { op: "insert", index: uint32, rows: [* sample_ui.entry_row] } /
+  { op: "update", index: uint32, rows: [* sample_ui.entry_row], ? changed_fields: [* lcn_ui.field_name] } /
+  lcn_ui.remove_op
+
+sample_ui.entries_delta_event = {
+  prev_revision: uint64,
+  new_revision: uint64,
+  ops: [* sample_ui.entries_delta_op],
+}

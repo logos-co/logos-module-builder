@@ -466,8 +466,85 @@
             devSign = true;
             runConform = true;
           };
+          # A UI package whose backend declares a configuration (`configurationFile`).
+          configSample = ./tests/ui-lgx-v2-config-sample;
+          sampleCfgUiLgx = t.mkLogosUiLgxPackage {
+            packageName = "sample-cfg-ui-app";
+            version = "0.1.0";
+            src = configSample;
+            moduleName = "sample_cfg_ui_backend";
+            contractFile = "${configSample}/contracts/sample_cfg_ui_backend.cddl";
+            supportFiles = [
+              "${t.logosViewModule}/share/logos-view-module/contracts/lcn_ui_model.cddl"
+            ];
+            configurationFile = "${configSample}/contracts/sample_cfg_config.cddl";
+            conformConfiguration = { status_label = "configured"; rows = 2; };
+            qmlDir = "${configSample}/qml";
+            appMeta = {
+              display_name = "Configured Sample UI App";
+              main_qml = "Main.qml";
+            };
+            devSign = true;
+            runConform = true;
+          };
         in
         {
+          # The configured package carries its declaration, the package records it, and lcn-conform's init
+          # with the configured value passes.
+          ui-lgx-v2-config-sample = t.lcnPkgs.runCommand "ui-lgx-v2-config-sample-check" {
+            nativeBuildInputs = [ t.lcnPkgs.python3 ];
+          } ''
+            set -euo pipefail
+            mkdir -p $out
+            decl="${sampleCfgUiLgx}/share/logos-core/configuration-declaration.cbor"
+            test -s "$decl"
+            python3 ${./tests/ui-lgx-config-check.py} "$decl" \
+              "${configSample}/contracts/sample_cfg_config.cddl" sample_cfg.config | tee $out/report.txt
+            test "$(cat ${sampleCfgUiLgx.generated}/configuration.root)" = sample_cfg.config
+            vdir="$(find "${sampleCfgUiLgx}/staged/variants" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            cmp "$vdir/config/schema.cddl" "${configSample}/contracts/sample_cfg_config.cddl"
+            grep -q 'package: sample-cfg-ui-app 0.1.0' "${sampleCfgUiLgx}/verify-report.txt"
+            grep -q '^\[PASS\] init' "${sampleCfgUiLgx}/conform-report.txt"
+            ! grep -q '^\[FAIL\]' "${sampleCfgUiLgx}/conform-report.txt"
+            {
+              cat "${sampleCfgUiLgx}/verify-report.txt"
+              echo "---"
+              cat "${sampleCfgUiLgx}/conform-report.txt"
+              echo "PASSED ui-lgx-v2-config-sample"
+            } | tee -a "$out/report.txt"
+          '';
+
+          # Control: a value the schema refuses fails lcn-conform's init (a wrong type; a required member
+          # missing). The configured value, in the same harness, passes.
+          ui-lgx-v2-config-mismatch = t.lcnPkgs.runCommand "ui-lgx-v2-config-mismatch-check" {
+            nativeBuildInputs = [ t.lcnPkgs.python3 ];
+          } ''
+            # stdenv runs this with errexit; lcn-conform exits non-zero on a failed row, which is the point here.
+            set +e -uo pipefail
+            mkdir -p $out
+            lib="${sampleCfgUiLgx.backendModule}/lib/libsample_cfg_ui_backend${t.lcnPkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+            run() {
+              printf '%s' "$2" > v.json
+              python3 ${./nix/det_cbor.py} v.json v.cbor || return 2
+              cfg=$(${sampleCfgUiLgx.configTool}/bin/logos-ui-config-tool input v.cbor 1) || return 2
+              ${t.lcnConform}/bin/lcn-conform check "$lib" --module:sample_cfg_ui_backend \
+                --desc:${sampleCfgUiLgx.generated}/sample_cfg_ui_backend.lcnbd --config:$cfg > "$1.txt" 2>&1
+              echo "lcn-conform exit $? for $1" >> "$1.txt"
+              cat "$1.txt" >> $out/report.txt
+            }
+            run good '{"status_label":"configured","rows":2}'
+            grep -q '^\[PASS\] init' good.txt || { echo "the configured value did not pass init"; exit 1; }
+            for bad in wrong-type:'{"status_label":7}' missing-required:'{"rows":2}'; do
+              name=''${bad%%:*}
+              run "$name" "''${bad#*:}"
+              if grep -q '^\[PASS\] init' "$name.txt" || ! grep -q '^\[FAIL\]' "$name.txt"; then
+                echo "control $name: lcn-conform did not fail init"; cat "$name.txt"; exit 1
+              fi
+              echo "control $name: init FAILED, as it should" | tee -a $out/report.txt
+            done
+            echo "PASSED ui-lgx-v2-config-mismatch" | tee -a $out/report.txt
+          '';
+
           ui-lgx-v2-sample = t.lcnPkgs.runCommand "ui-lgx-v2-sample-check" { } ''
             set -euo pipefail
             mkdir -p $out
