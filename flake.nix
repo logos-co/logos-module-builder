@@ -193,9 +193,14 @@
       url = "github:logos-co/logos-view-module-runtime/logos-core-nim";
       flake = false;
     };
+    # Qt-free view-kit (`lcn-view-kit`, `logos-qml-check`) and format-1 view stub tool (`lcn-viewstub`)
+    # at pushed Q5 commit `e5db3cc` (Phase 5 B2 Wave 0b, [G1280]).
+    logos-qt-host = {
+      url = "github:logos-co/logos-qt-host/e5db3ccfa7250887821d8a74a754c912b486cf39";
+    };
   };
 
-  outputs = { self, nixpkgs, logos-nix, logos-cpp-sdk, logos-protocol, logos-qt-sdk, logos-module, logos-plugin-qt, logos-plugin-core, logos-view-module, logos-view-module-runtime, nix-bundle-logos-module-install, nix-bundle-lgx, logos-test-framework, logos-rust-sdk, rust-overlay ? null, logos-sdk-cpp, logos-sdk-common, lcn-nixpkgs, logos-core-nim, logos-view-module-v2, logos-view-module-runtime-v2, ... }:
+  outputs = { self, nixpkgs, logos-nix, logos-cpp-sdk, logos-protocol, logos-qt-sdk, logos-module, logos-plugin-qt, logos-plugin-core, logos-view-module, logos-view-module-runtime, nix-bundle-logos-module-install, nix-bundle-lgx, logos-test-framework, logos-rust-sdk, rust-overlay ? null, logos-sdk-cpp, logos-sdk-common, lcn-nixpkgs, logos-core-nim, logos-view-module-v2, logos-view-module-runtime-v2, logos-qt-host, ... }:
     let
       systems = [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
 
@@ -232,6 +237,8 @@
           lcnCommon = logos-sdk-common.packages.${system}.lcn-common;
           lcnConform = logos-sdk-common.packages.${system}.lcn-conform;
           lcnPkg = logos-core-nim.packages.${system}.lcn-pkg;
+          lcnViewKit = logos-qt-host.packages.${system}.lcn-view-kit;
+          lcnViewStub = logos-qt-host.packages.${system}.default;
           mkLogosCppModule = logos-sdk-cpp.lib.${system}.mkLogosCppModule;
 
           logosViewModule = lcnStdenv.mkDerivation {
@@ -266,9 +273,14 @@
             pkgs = lcnPkgs;
             inherit logosSdkCpp mkLogosCppModule lcnCommon lcnConform lcnPkg logosQtGen logosViewModule;
           };
+
+          mkLogosAppLgxPackage = import ./nix/mkLogosAppLgxPackage.nix {
+            pkgs = lcnPkgs;
+            inherit logosSdkCpp mkLogosCppModule lcnCommon lcnConform lcnPkg lcnViewKit lcnViewStub logosViewModule;
+          };
         in
         {
-          inherit lcnPkgs logosSdkCpp lcnCommon lcnConform lcnPkg logosViewModule logosQtGen mkLogosUiLgxPackage;
+          inherit lcnPkgs logosSdkCpp lcnCommon lcnConform lcnPkg lcnViewKit lcnViewStub logosViewModule logosQtGen mkLogosUiLgxPackage mkLogosAppLgxPackage;
         };
 
       lcnToolsBySystem = nixpkgs.lib.genAttrs lcnSystems mkLcnTools;
@@ -279,6 +291,10 @@
           { system, ... }@args:
           lcnToolsBySystem.${system}.mkLogosUiLgxPackage (builtins.removeAttrs args [ "system" ]);
         mkLogosUiLgxPackageFor = system: lcnToolsBySystem.${system}.mkLogosUiLgxPackage;
+        mkLogosAppLgxPackage =
+          { system, ... }@args:
+          lcnToolsBySystem.${system}.mkLogosAppLgxPackage (builtins.removeAttrs args [ "system" ]);
+        mkLogosAppLgxPackageFor = system: lcnToolsBySystem.${system}.mkLogosAppLgxPackage;
       };
     in
     {
@@ -493,6 +509,71 @@
             devSign = true;
             runConform = true;
           };
+          # [G1280, B2-C1, B2-C5] Minimal Qt6-free multi-module app `.lgx` (`sample_ui_backend` + `sample_app_view`).
+          sampleAppLgx = t.mkLogosAppLgxPackage {
+            packageName = "sample-app";
+            version = "0.1.0";
+            src = ./tests/ui-lgx-v2-sample;
+            moduleName = "sample_ui_backend";
+            contractFile = ./tests/ui-lgx-v2-sample/contracts/sample_ui_backend.cddl;
+            supportFiles = [
+              "${t.logosViewModule}/share/logos-view-module/contracts/lcn_ui_model.cddl"
+            ];
+            viewModuleName = "sample_app_view";
+            qmlDir = ./tests/app-lgx-v2-sample/qml;
+            iconsDir = ./tests/app-lgx-v2-sample/icons;
+            entry = "Main.qml";
+            title = "Sample App";
+            icon = "app-icon.png";
+            devSign = true;
+            runConform = true;
+          };
+          # [G1280, G1284] Configured backend + backendRequires (`provider_requirement` with `cardinality`).
+          sampleCfgAppLgx = t.mkLogosAppLgxPackage {
+            packageName = "sample-cfg-app";
+            version = "0.1.0";
+            src = configSample;
+            moduleName = "sample_cfg_ui_backend";
+            contractFile = "${configSample}/contracts/sample_cfg_ui_backend.cddl";
+            supportFiles = [
+              "${t.logosViewModule}/share/logos-view-module/contracts/lcn_ui_model.cddl"
+            ];
+            configurationFile = "${configSample}/contracts/sample_cfg_config.cddl";
+            conformConfiguration = { status_label = "configured"; rows = 2; };
+            # Synthetic test-only 32-byte schema root to exercise PM §4 backend `requires` injection.
+            backendRequires = [
+              {
+                schemaRootHex = "1111111111111111111111111111111111111111111111111111111111111111";
+                cardinality = "single";
+              }
+            ];
+            viewModuleName = "sample_cfg_app_view";
+            qmlDir = ./tests/app-lgx-v2-sample/qml;
+            iconsDir = ./tests/app-lgx-v2-sample/icons;
+            entry = "Main.qml";
+            title = "Configured Sample App";
+            icon = "app-icon.png";
+            devSign = true;
+            runConform = true;
+          };
+          # [G1280, B2-C1] 4-platform standalone backend-less view `.lgx` (omits backend.lcnbd & backend.schema.cbor).
+          sampleStandaloneViewLgx = t.mkLogosAppLgxPackage {
+            packageName = "sample-standalone-view";
+            version = "0.1.0";
+            viewModuleName = "sample_standalone_view";
+            qmlDir = ./tests/app-lgx-v2-sample/qml;
+            iconsDir = ./tests/app-lgx-v2-sample/icons;
+            entry = "Main.qml";
+            title = "Standalone View";
+            icon = "app-icon.png";
+            viewPlatforms = [
+              "linux-x86_64"
+              "linux-aarch64"
+              "darwin-arm64"
+              "windows-x86_64"
+            ];
+            devSign = true;
+          };
         in
         {
           # The configured package carries its declaration, the package records it, and lcn-conform's init
@@ -635,6 +716,145 @@
               cat "${sampleUiLgx}/conform-report.txt"
               echo "PASSED ui-lgx-v2-sample"
             } | tee "$out/report.txt"
+          '';
+
+          # [G1280, B2-C1, B2-C5] Self-contained multi-module app `.lgx` verification:
+          # verifies signed `.lgx` (`lcn-pkg verify`), `lcn-conform`, untouched format-1 stub digest,
+          # mandatory `<view>/backend.lcnbd` + `<view>/backend.schema.cbor`, `logos-qml-check --view-dir`,
+          # and PM §4 `manifest.cbor` invariants.
+          app-lgx-v2-sample = t.lcnPkgs.runCommand "app-lgx-v2-sample-check" {
+            nativeBuildInputs = [
+              t.lcnViewKit
+              t.lcnViewStub
+              t.lcnPkgs.b3sum
+              t.lcnPkgs.python3
+            ];
+          } ''
+            set -euo pipefail
+            mkdir -p $out
+            test -s "${sampleAppLgx}/sample-app-0.1.0.lgx"
+            test -s "${sampleAppLgx}/verify-report.txt"
+            test -s "${sampleAppLgx}/conform-report.txt"
+            grep -q 'package: sample-app 0.1.0' "${sampleAppLgx}/verify-report.txt"
+            grep -q 'module: sample_ui_backend' "${sampleAppLgx}/verify-report.txt"
+            grep -q 'module: sample_app_view' "${sampleAppLgx}/verify-report.txt"
+            ! grep -q '^\[FAIL\]' "${sampleAppLgx}/conform-report.txt"
+
+            vdir="$(find "${sampleAppLgx}/staged/variants" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            vid="$(basename "$vdir")"
+            case "$vid" in
+              linux-x86_64) stubPlat="linux-x86_64"; ext="so" ;;
+              linux-aarch64) stubPlat="linux-aarch64"; ext="so" ;;
+              darwin-aarch64) stubPlat="darwin-arm64"; ext="dylib" ;;
+              *) echo "unexpected variant id: $vid" >&2; exit 1 ;;
+            esac
+
+            # Verify untouched format-1 stub digest [STUB-FORMAT.md §6.1].
+            want="$(lcn-viewstub digest --format 1 --platform "$stubPlat" sample_app_view)"
+            got="$(b3sum --no-names "$vdir/lib/libsample_app_view.view.$ext")"
+            [ "$want" = "$got" ] || { echo "stub digest mismatch: $got != $want" >&2; exit 1; }
+
+            # Verify mandatory B2-C1 backend descriptor & schema response inside `<app>_view/`.
+            cmp "$vdir/sample_app_view/backend.lcnbd" "${sampleAppLgx.generated}/sample_ui_backend.lcnbd"
+            cmp "$vdir/sample_app_view/backend.schema.cbor" "${sampleAppLgx.generated}/sample_ui_backend.schema.cbor"
+            test -f "$vdir/sample_app_view/Main.qml"
+            test -f "$vdir/sample_app_view/app-icon.png"
+            test -f "$vdir/sample_app_view/view.cbor"
+
+            # Verify `backend.schema.cbor` carries `supporting_schemas` (lcn_ui_model.cddl).
+            python3 -I - "$vdir/sample_app_view/backend.schema.cbor" <<'PY'
+            import sys
+            sys.path.insert(0, "${./nix}")
+            import app_lgx_helpers as h
+            with open(sys.argv[1], "rb") as f:
+                sr = h.decode_one(f.read(), "backend.schema.cbor")
+            assert len(sr["supporting_schemas"]) == 1, f"expected 1 supporting schema, got {len(sr['supporting_schemas'])}"
+            assert sr["supporting_schemas"][0]["namespace"] == "lcn_ui", sr["supporting_schemas"][0]["namespace"]
+            print("backend.schema.cbor OK: 1 supporting_schema (lcn_ui)")
+            PY
+
+            # Verify staged view dir passes `logos-qml-check --view-dir`.
+            logos-qml-check --view-dir "$vdir/sample_app_view"
+
+            {
+              cat "${sampleAppLgx}/verify-report.txt"
+              echo "---"
+              cat "${sampleAppLgx}/conform-report.txt"
+              echo "stub digest ($stubPlat): $got"
+              echo "PASSED app-lgx-v2-sample"
+            } | tee "$out/report.txt"
+          '';
+
+          # [G1213, G1280] Verify zero Qt6 closure references in `mkLogosAppLgxPackage` output and tools.
+          app-lgx-v2-no-qt = t.lcnPkgs.runCommand "app-lgx-v2-no-qt-check" {
+            exportReferencesGraph = [
+              "app-refs"
+              sampleAppLgx
+              "viewkit-refs"
+              t.lcnViewKit
+              "viewstub-refs"
+              t.lcnViewStub
+            ];
+          } ''
+            set -euo pipefail
+            for g in app-refs viewkit-refs viewstub-refs; do
+              if grep -E 'qtbase|qtdeclarative|qtwayland|qtsvg' "$g"; then
+                echo "FAIL: $g pulls Qt6 (violates G1213 / G1280)" >&2
+                exit 1
+              fi
+            done
+            echo "PASSED app-lgx-v2-no-qt: zero Qt6 references in sampleAppLgx, lcnViewKit, lcnViewStub" | tee "$out"
+          '';
+
+          # [G1280, B2-C1] 4-platform standalone backend-less view `.lgx` check.
+          app-lgx-v2-standalone-view = t.lcnPkgs.runCommand "app-lgx-v2-standalone-view-check" {
+            nativeBuildInputs = [
+              t.lcnViewStub
+              t.lcnPkgs.b3sum
+            ];
+          } ''
+            set -euo pipefail
+            mkdir -p $out
+            test -s "${sampleStandaloneViewLgx}/sample-standalone-view-0.1.0.lgx"
+            for spec in linux-x86_64:linux-x86_64:so linux-aarch64:linux-aarch64:so darwin-arm64:darwin-aarch64:dylib windows-x86_64:windows-x86_64:dll; do
+              IFS=: read -r stubPlat vid ext <<< "$spec"
+              want="$(lcn-viewstub digest --format 1 --platform "$stubPlat" sample_standalone_view)"
+              got="$(b3sum --no-names "${sampleStandaloneViewLgx}/staged/variants/$vid/lib/libsample_standalone_view.view.$ext")"
+              [ "$want" = "$got" ] || { echo "stub mismatch for $stubPlat: $got != $want" >&2; exit 1; }
+              test ! -e "${sampleStandaloneViewLgx}/staged/variants/$vid/sample_standalone_view/backend.lcnbd"
+              test ! -e "${sampleStandaloneViewLgx}/staged/variants/$vid/sample_standalone_view/backend.schema.cbor"
+            done
+            grep -q 'package: sample-standalone-view 0.1.0' "${sampleStandaloneViewLgx}/verify-report.txt"
+            echo "PASSED app-lgx-v2-standalone-view (4 platforms verified)" | tee "$out/report.txt"
+          '';
+
+          # [G1280, G1284] Verify configured backend + `backendRequires` injection + `lcn-pkg verify`.
+          app-lgx-v2-config-requires = t.lcnPkgs.runCommand "app-lgx-v2-config-requires-check" {
+            nativeBuildInputs = [ t.lcnPkgs.python3 ];
+          } ''
+            set -euo pipefail
+            mkdir -p $out
+            test -s "${sampleCfgAppLgx}/sample-cfg-app-0.1.0.lgx"
+            test -s "${sampleCfgAppLgx}/share/logos-core/configuration-declaration.cbor"
+            grep -q 'package: sample-cfg-app 0.1.0' "${sampleCfgAppLgx}/verify-report.txt"
+            grep -q 'module: sample_cfg_ui_backend' "${sampleCfgAppLgx}/verify-report.txt"
+            grep -q 'module: sample_cfg_app_view' "${sampleCfgAppLgx}/verify-report.txt"
+            grep -q '^\[PASS\] init' "${sampleCfgAppLgx}/conform-report.txt"
+            ! grep -q '^\[FAIL\]' "${sampleCfgAppLgx}/conform-report.txt"
+            python3 -I - "${sampleCfgAppLgx}/staged/manifest.cbor" <<'PY'
+            import sys
+            sys.path.insert(0, "${./nix}")
+            import app_lgx_helpers as h
+            with open(sys.argv[1], "rb") as f:
+                m = h.decode_one(f.read(), "manifest.cbor")
+            mods = {x["module"]: x for x in m["modules"]}
+            breqs = mods["sample_cfg_ui_backend"].get("requires", [])
+            assert len(breqs) == 1, f"expected 1 backend requires, got {len(breqs)}"
+            assert breqs[0]["cardinality"] == "single"
+            assert breqs[0]["contract"]["schema_root"] == bytes([0x11] * 32)
+            print("backend requires OK: cardinality=single, schema_root=11..11")
+            PY
+            echo "PASSED app-lgx-v2-config-requires" | tee "$out/report.txt"
           '';
         }
       ));
